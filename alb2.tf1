@@ -1,0 +1,184 @@
+#############################################
+# ALB Security Group
+#############################################
+resource "aws_security_group" "alb" {
+  name   = "${var.project}-alb-sg"
+  vpc_id = aws_vpc.main.id
+
+  ingress {
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+    description = "Allow HTTP from internet"
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = { Name = "${var.project}-alb-sg" }
+}
+
+#############################################
+# Application Load Balancer
+#############################################
+resource "aws_lb" "alb" {
+  name               = "${var.project}-alb"
+  internal           = false
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = [for s in aws_subnet.public : s.id]
+
+  tags = { Name = "${var.project}-alb" }
+}
+
+#############################################
+# Target Groups
+#############################################
+resource "aws_lb_target_group" "tg_wp" {
+  name     = "${var.project}-tg-wp"
+  port     = 80
+  protocol = "HTTP"
+  vpc_id   = aws_vpc.main.id
+
+  health_check {
+    path                = "/"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    matcher             = "200-399"
+  }
+
+  tags = { Name = "${var.project}-tg-wp" }
+}
+
+resource "aws_lb_target_group" "tg_node" {
+  name     = "${var.project}-tg-node"
+  port     = 3001
+  protocol = "HTTP"
+  vpc_id   = aws_vpc.main.id
+
+  health_check {
+    path                = "/health"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    matcher             = "200-399"
+  }
+
+  tags = { Name = "${var.project}-tg-node" }
+}
+
+resource "aws_lb_target_group" "tg_ec2" {
+  name     = "${var.project}-tg-ec2"
+  port     = 8080
+  protocol = "HTTP"
+  vpc_id   = aws_vpc.main.id
+
+  health_check {
+    path                = "/"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    matcher             = "200-399"
+  }
+
+  tags = { Name = "${var.project}-tg-ec2" }
+}
+
+#############################################
+# Listener (HTTP only)
+#############################################
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.alb.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "404"
+      message_body = "Not Found"
+    }
+  }
+}
+
+#############################################
+# Listener Rules (Host + Path based)
+#############################################
+# WordPress
+resource "aws_lb_listener_rule" "rule_wp" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 10
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.tg_wp.arn
+  }
+
+  condition {
+    host_header {
+      values = ["${var.subdomain_wp}.${var.domain_name}"]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/", "/blog*", "/wp-admin*"]
+    }
+  }
+}
+
+# Node.js
+resource "aws_lb_listener_rule" "rule_node" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 20
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.tg_node.arn
+  }
+
+  condition {
+    host_header {
+      values = ["${var.subdomain_node}.${var.domain_name}"]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/", "/api*", "/app*"]
+    }
+  }
+}
+
+# EC2 / Nginx
+resource "aws_lb_listener_rule" "rule_ec2" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 30
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.tg_ec2.arn
+  }
+
+  condition {
+    host_header {
+      values = ["${var.subdomain_ec2}.${var.domain_name}"]
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/", "/nginx*", "/docker*"]
+    }
+  }
+}
